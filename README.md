@@ -88,3 +88,20 @@ collection or replay bound is reached.
 
 `cargo test --locked` runs the schema budget, offline tool dump, and mock HTTP
 tests. Tests use synthetic data and do not contact a live forge.
+
+## Container or native binary
+
+Build locally with rootless Podman (or replace `podman` with `docker`). The first command after the build checks the schema without any credentials.
+
+```sh
+podman build -t localhost/feno-mcp-forgejo:local .
+podman run --rm --network=none localhost/feno-mcp-forgejo:local --tools-json
+# Export the variables described above before launching the connector.
+podman run --rm -i --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+  --env FORGEJO_URL --env FORGEJO_TOKEN \
+  localhost/feno-mcp-forgejo:local
+```
+
+Use `-i` without a TTY: MCP JSON-RPC uses stdin and stdout. The image runs as UID 65532. Pass secrets by environment variable name at runtime, never as build arguments. Use a `FORGEJO_URL` reachable from the container; `localhost` refers to the container itself.
+
+For a release with a published image, `feno plugin install forgejo --method container` and `feno plugin enable forgejo --agent <agent-id> --method container` select the catalog's pinned GHCR image. Use `--method binary` for a native archive. Both modes expose the same tools and require the same host policy. See the [catalog guide](https://github.com/fenocroft/feno-plugins#native-and-container-delivery).
