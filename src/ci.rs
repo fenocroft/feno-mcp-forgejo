@@ -5,7 +5,6 @@ use crate::{
     output::{cell, list, text, trim},
 };
 use anyhow::{Context, Result, bail, ensure};
-use chrono::DateTime;
 use reqwest::{StatusCode, Url};
 use serde::Deserialize;
 use serde_json::Value;
@@ -13,6 +12,7 @@ use std::{
     collections::{HashSet, VecDeque},
     fmt::Write,
 };
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const LOG_DOWNLOAD: usize = 16 * 1024 * 1024;
 const LOG_OUTPUT: usize = 24 * 1024;
@@ -140,7 +140,7 @@ fn log_tail(raw: &str, lines: usize, failed_only: bool, step: Option<&Value>) ->
     let step_name = step.map(|step| text(step, "name"));
     let step_time = |step: &Value, keys: &[&str]| {
         keys.iter()
-            .find_map(|key| DateTime::parse_from_rfc3339(text(step, key)).ok())
+            .find_map(|key| OffsetDateTime::parse(text(step, key), &Rfc3339).ok())
     };
     let window = step.and_then(|step| {
         Some((
@@ -164,7 +164,7 @@ fn log_tail(raw: &str, lines: usize, failed_only: bool, step: Option<&Value>) ->
     for line in raw.lines() {
         let clean = strip_ansi(line);
         let message = match clean.split_once(' ').and_then(|(prefix, message)| {
-            Some((DateTime::parse_from_rfc3339(prefix).ok()?, message))
+            Some((OffsetDateTime::parse(prefix, &Rfc3339).ok()?, message))
         }) {
             Some((stamp, _)) if window.is_some_and(|(start, end)| stamp < start || stamp > end) => {
                 continue;

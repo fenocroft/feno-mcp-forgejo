@@ -8,7 +8,6 @@ use crate::{
     user,
 };
 use anyhow::Result;
-use chrono::{DateTime, SecondsFormat, Utc};
 use feno_plugin_sdk::events::{
     CursorCodec, EventDescriptor, EventOccurrence, EventsPollPage, McpEventDeliveryMode,
     Sep3415Error, Sep3415EventSource, now_ms,
@@ -18,6 +17,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use time::{
+    OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339, macros::format_description,
+};
 
 const DESCRIPTORS: [(&str, &str, &[&str]); 4] = [
     (
@@ -96,22 +98,71 @@ struct Snapshot {
     truncated: bool,
 }
 
-fn time(value: &Value, keys: &[&str]) -> Option<DateTime<Utc>> {
+fn time(value: &Value, keys: &[&str]) -> Option<OffsetDateTime> {
     keys.iter().find_map(|key| {
         let value = &value[key];
-        let date = if let Some(stamp) = value.as_i64() {
-            if stamp > 100_000_000_000 {
-                DateTime::from_timestamp_millis(stamp)
-            } else {
-                DateTime::from_timestamp(stamp, 0)
+        let date = match value.as_i64() {
+            Some(stamp) if stamp > 100_000_000_000 => {
+                OffsetDateTime::from_unix_timestamp_nanos(i128::from(stamp) * 1_000_000).ok()?
             }
-        } else {
-            DateTime::parse_from_rfc3339(value.as_str()?)
-                .ok()
-                .map(|date| date.to_utc())
-        }?;
-        (date.timestamp() > 0).then_some(date)
+            Some(stamp) => OffsetDateTime::from_unix_timestamp(stamp).ok()?,
+            None => OffsetDateTime::parse(value.as_str()?, &Rfc3339).ok()?,
+        };
+        (date.unix_timestamp() > 0).then_some(date)
     })
+}
+
+fn event_timestamp(timestamp: OffsetDateTime) -> String {
+    // Preserve the existing UTC spelling because it is part of the event ID.
+    let format = match timestamp.nanosecond() {
+        0 => format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]Z"),
+        ns if ns.is_multiple_of(1_000_000) => {
+            format_description!(
+                "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+            )
+        }
+        ns if ns.is_multiple_of(1_000) => {
+            format_description!(
+                "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:6]Z"
+            )
+        }
+        _ => format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:9]Z"
+        ),
+    };
+    timestamp
+        .to_offset(UtcOffset::UTC)
+        .format(format)
+        .expect("date and time components are present")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{event_timestamp, time};
+    use serde_json::json;
+
+    #[test]
+    fn preserves_event_timestamp_spelling_for_stable_ids() {
+        for (raw, expected) in [
+            (json!(1_700_000_000), "2023-11-14T22:13:20Z"),
+            (json!(1_700_000_000_100_i64), "2023-11-14T22:13:20.100Z"),
+            (
+                json!("2023-11-15T00:13:20.1+02:00"),
+                "2023-11-14T22:13:20.100Z",
+            ),
+            (
+                json!("2023-11-14T22:13:20.1234Z"),
+                "2023-11-14T22:13:20.123400Z",
+            ),
+            (
+                json!("2023-11-14T22:13:20.1234567Z"),
+                "2023-11-14T22:13:20.123456700Z",
+            ),
+        ] {
+            let timestamp = time(&json!({"updated_at": raw}), &["updated_at"]).unwrap();
+            assert_eq!(event_timestamp(timestamp), expected);
+        }
+    }
 }
 
 fn matches_filter(filter: Option<&str>, actual: &str) -> bool {
@@ -162,9 +213,9 @@ fn legacy_runs(tasks: Vec<Value>) -> Vec<Value> {
 }
 
 impl Snapshot {
-    fn push(&mut self, name: &str, timestamp: DateTime<Utc>, data: Value, identity: &Value) {
-        let timestamp_ms = timestamp.timestamp_millis() as u64;
-        let timestamp = timestamp.to_rfc3339_opts(SecondsFormat::AutoSi, true);
+    fn push(&mut self, name: &str, timestamp: OffsetDateTime, data: Value, identity: &Value) {
+        let timestamp_ms = (timestamp.unix_timestamp_nanos() / 1_000_000) as u64;
+        let timestamp = event_timestamp(timestamp);
         let fingerprint =
             Sha256::digest(json!([name, data["repo"], timestamp, identity]).to_string());
         let event_id = format!("{fingerprint:x}");
@@ -277,9 +328,12 @@ impl Forgejo {
                 // Use a coarse overlapping window to keep the URL and its validators stable
                 // across idle polls, including on versions that sort issues by creation.
                 let since_ms = (lower_bound / 3_600_000 * 3_600_000).saturating_sub(3_600_000);
-                let since = DateTime::from_timestamp_millis(since_ms as i64)
-                    .unwrap_or(DateTime::UNIX_EPOCH)
-                    .to_rfc3339();
+                let since = OffsetDateTime::from_unix_timestamp((since_ms / 1_000) as i64)
+                    .unwrap_or(OffsetDateTime::UNIX_EPOCH)
+                    .format(format_description!(
+                        "[year]-[month]-[day]T[hour]:[minute]:[second]+00:00"
+                    ))
+                    .expect("date and time components are present");
                 let url = query(
                     self.http.repo(repo, &["issues"]),
                     &[

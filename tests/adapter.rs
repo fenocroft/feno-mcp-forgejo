@@ -1,7 +1,7 @@
-use chrono::{SecondsFormat, Utc};
 use feno_mcp_forgejo::Forgejo;
 use feno_plugin_sdk::{events::Sep3415EventSource, testing};
 use serde_json::{Value, json};
+use time::{Duration, OffsetDateTime, macros::format_description};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate, matchers::*};
 
 const SHA: &str = "fd7bd0e2a3440986bcd422d7ba71b021e48dbf14";
@@ -9,7 +9,11 @@ const ROOT: &str = "/api/v1/repos/example/project";
 const AUTH: &str = "token synthetic-test-token";
 
 fn current_stamp() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+    OffsetDateTime::now_utc()
+        .format(format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+        ))
+        .unwrap()
 }
 
 fn forge(server: &MockServer) -> Forgejo {
@@ -96,14 +100,16 @@ async fn ci_tails_only_failing_step_and_strips_ansi() {
                 {"id":10,"name":"setup","status":"completed","conclusion":"success"},
                 {"id":11,"name":"test","status":"completed","conclusion":"failure","steps":[
                     {"number":1,"name":"compile","conclusion":"success"},
-                    {"number":2,"name":"unit test","conclusion":"failure"}]}
+                    {"number":2,"name":"unit test","conclusion":"failure",
+                        "started":"2026-12-11T07:30:00-05:00","stopped":"2026-12-11T13:30:00+01:00"}]}
             ]})),
         )
         .mount(&mock)
         .await;
-    let log = (0..10_000)
+    let mut log = (0..10_000)
         .map(|n| format!("2026-12-11T12:30:00.0000000Z \x1b[31mline {n}\x1b[0m\n"))
         .collect::<String>();
+    log.push_str("2026-12-11T12:30:00.0000001Z cleanup outside the failing step\n");
     Mock::given(method("GET"))
         .and(path(endpoint("/actions/jobs/11/logs")))
         .and(query_param("step", "2"))
@@ -130,6 +136,7 @@ async fn ci_tails_only_failing_step_and_strips_ansi() {
     assert!(result.contains("line 9980\n"));
     assert!(result.contains("line 9999\n"));
     assert!(!result.contains("line 9979\n"));
+    assert!(!result.contains("cleanup outside the failing step"));
     assert!(!result.contains('\x1b'));
     assert!(result.len() < 512);
 }
@@ -431,7 +438,7 @@ impl Respond for Conditional {
                 .insert_header("Retry-After", "60")
                 .insert_header(
                     "X-RateLimit-Reset",
-                    (Utc::now().timestamp() + 120).to_string(),
+                    (OffsetDateTime::now_utc().unix_timestamp() + 120).to_string(),
                 ),
             _ => ResponseTemplate::new(500),
         }
@@ -441,8 +448,11 @@ impl Respond for Conditional {
 #[tokio::test]
 async fn sep3415_preserves_watermark_on_not_modified_and_honors_rate_limit() {
     let mock = MockServer::start().await;
-    let historical =
-        (Utc::now() - chrono::Duration::hours(1)).to_rfc3339_opts(SecondsFormat::Secs, true);
+    let historical = (OffsetDateTime::now_utc() - Duration::hours(1))
+        .format(format_description!(
+            "[year]-[month]-[day]T[hour]:[minute]:[second]Z"
+        ))
+        .unwrap();
     let changed = current_stamp();
     Mock::given(method("GET"))
         .and(path(endpoint("/issues")))
