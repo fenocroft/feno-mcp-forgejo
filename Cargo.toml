@@ -1,0 +1,23 @@
+[package]
+name = "feno-mcp-forgejo"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+feno-plugin-sdk = { git = "https://github.com/fenocroft/feno-plugin-sdk.git", tag = "v0.1.0" }
+globset = "0.4"
+httpdate = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rmcp = { version = ">=3.6.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+
+[dev-dependencies]
+wiremock = "0.6"
